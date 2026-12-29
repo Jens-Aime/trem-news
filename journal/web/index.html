@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Trading Journal</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/web/icon.svg">
+<link rel="stylesheet" href="/web/style.css">
+<script>try{const t=localStorage.getItem('journal-theme');if(t)document.documentElement.dataset.theme=t}catch{}</script>
+</head>
+<body>
+<p id="fail" hidden>Das Journal antwortet nicht. Starte es neu und lade die Seite noch einmal.</p>
+
+<div id="app" hidden>
+ <nav aria-label="Hauptmenü">
+  <a class="brand" href="#uebersicht"><img src="/web/icon.svg" alt="" width="30" height="30"><span>Trem Journal</span></a>
+  <a class="tab" href="#uebersicht"><svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-9"/><path d="M3 21h18"/></svg>Übersicht</a>
+  <a class="tab" href="#trades"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>Trades</a>
+  <a class="tab" href="#auswertung"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/></svg>Auswertung</a>
+  <button class="tab" id="openSettings"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>Einstellungen</button>
+ </nav>
+
+ <main>
+  <header class="top">
+   <h1 id="title"></h1>
+   <div class="seg" id="period" role="group" aria-label="Zeitraum"><button data-v="30">30 Tage</button><button data-v="90">90 Tage</button><button data-v="year">Jahr</button><button data-v="">Alles</button></div>
+   <div class="seg" id="unit" role="group" aria-label="Einheit"><button data-v="r">R</button><button data-v="pnl" id="unitMoney">€</button></div>
+   <button class="btn main" id="new"><span id="newText">Neuer Trade</span></button>
+  </header>
+
+  <section id="empty" hidden>
+   <svg viewBox="0 0 560 190" aria-hidden="true" id="candles"></svg>
+   <h2>Füg deinen ersten Chart ein</h2>
+   <p>Mach einen Screenshot vom Setup und drück hier <kbd>Strg</kbd> <kbd>V</kbd>. Hineinziehen geht auch.</p>
+   <button class="btn main" id="emptyPick">Bild auswählen</button>
+  </section>
+
+  <section class="view" id="v-uebersicht" hidden>
+   <div class="hero">
+    <div class="panel lead"><div class="lead-top"><div><p class="lab">Ergebnis</p><p class="huge" id="sum"></p></div><p class="mute" id="coverage"></p></div>
+     <div id="curve"><svg role="img" aria-label="Verlauf des summierten Ergebnisses"></svg><div id="tip" hidden></div></div></div>
+    <div class="panel rate-panel"><p class="lab">Trefferquote</p><p class="huge" id="rate"></p><div id="gauge"></div><p class="mute small" id="rateText"></p></div>
+   </div>
+   <dl class="kpis panel" id="kpis"></dl>
+   <div class="duo">
+    <div class="panel"><div class="bar-head"><h2 id="calTitle"></h2><div><button class="icon" id="calPrev" aria-label="Vorheriger Monat"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><button class="icon" id="calNext" aria-label="Nächster Monat"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button></div></div><div id="cal"></div></div>
+    <div class="panel"><div class="bar-head"><h2 id="listTitle"></h2><a href="#trades" class="link">Alle ansehen</a></div><div id="recent"></div></div>
+   </div>
+  </section>
+
+  <section class="view" id="v-trades" hidden>
+   <div class="tools">
+    <div class="seg" id="fStatus" role="group" aria-label="Ergebnis"><button data-v="">Alle</button><button data-v="offen">Offen</button><button data-v="gewinn">Gewinn</button><button data-v="verlust">Verlust</button><button data-v="be">BE</button></div>
+    <select class="field" id="fSetup" aria-label="Setup"></select>
+    <input class="field" id="q" type="search" placeholder="Suchen" aria-label="Suchen">
+    <select class="field" id="sort" aria-label="Sortierung"><option value="new">Neueste zuerst</option><option value="old">Älteste zuerst</option><option value="best">Bestes Ergebnis</option><option value="worst">Schlechtestes Ergebnis</option></select>
+    <div class="seg" id="layout" role="group" aria-label="Darstellung"><button data-v="grid">Bilder</button><button data-v="table">Tabelle</button></div>
+   </div>
+   <p class="mute" id="dayFilter" hidden></p>
+   <div id="list"></div>
+   <p id="none" class="mute" hidden>Kein Trade passt zu diesen Filtern.</p>
+   <p class="center"><button class="btn" id="more" hidden>Mehr anzeigen</button></p>
+  </section>
+
+  <section class="view" id="v-auswertung" hidden>
+   <div class="tools"><div class="seg wrap" id="by" role="group" aria-label="Aufteilen nach"><button data-v="setup">Setup</button><button data-v="mood">Stimmung</button><button data-v="plan">Plan</button><button data-v="mistake">Fehler</button><button data-v="market">Markt</button><button data-v="dir">Richtung</button><button data-v="tf">Zeitrahmen</button><button data-v="weekday">Wochentag</button><button data-v="hour">Uhrzeit</button></div></div>
+   <div class="panel"><div class="scroll" id="groups"></div></div>
+   <div class="panel review"><div class="bar-head"><div><h2>Auswertung durch KI</h2><p class="mute" id="reviewHint"></p></div><div class="acts"><button class="btn" id="review" hidden>Trades auswerten</button><button class="btn" id="reviewCopy">Für KI-Chat kopieren</button></div></div><p id="reviewOut" hidden></p></div>
+   <details class="panel defs"><summary>So wird gerechnet</summary><dl>
+    <div><dt>Trefferquote</dt><dd>Gewinne geteilt durch Gewinne plus Verluste. Break-even und offene Trades zählen nicht mit.</dd></div>
+    <div><dt>1 R</dt><dd>Dein Risiko pro Trade, also der Abstand vom Einstieg zum Stop.</dd></div>
+    <div><dt>Profit-Faktor</dt><dd>Summe aller Gewinne geteilt durch Summe aller Verluste. Über 1 verdienst du.</dd></div>
+    <div><dt>Nötige Trefferquote</dt><dd>Die Quote, ab der du bei deinem Verhältnis von Ø Gewinn zu Ø Verlust nicht mehr verlierst.</dd></div>
+    <div><dt>Größter Rückgang</dt><dd>Der tiefste Fall der Ergebniskurve unter ihren vorherigen Höchststand.</dd></div>
+    <div><dt>Spanne der Trefferquote</dt><dd>In diesem Bereich liegt deine echte Quote mit 95 % Sicherheit. Je mehr Trades, desto enger.</dd></div></dl></details>
+  </section>
+ </main>
+</div>
+
+<dialog id="ed" aria-labelledby="edTitle"><form id="form" autocomplete="off">
+ <div class="stage"><div id="view"></div><div id="strip"></div><input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></div>
+ <div class="side">
+  <header><h2 id="edTitle"></h2><button type="button" class="icon" id="prev" aria-label="Vorheriger Trade"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><button type="button" class="icon" id="next" aria-label="Nächster Trade"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button><button type="button" class="btn plain" id="close">Schließen</button></header>
+  <div class="tabs" role="tablist"><button type="button" role="tab" id="tabBefore" aria-controls="before">Vor dem Trade</button><button type="button" role="tab" id="tabAfter" aria-controls="after">Nach dem Trade</button></div>
+  <div class="body" id="before" role="tabpanel" aria-labelledby="tabBefore">
+   <div><label for="note">Gedanken und Zustand</label>
+    <div class="notebox"><textarea id="note" placeholder="Warum dieser Trade? Wie fühlst du dich gerade?"></textarea><p id="partial" aria-live="polite"></p>
+     <div><button type="button" class="btn" id="mic" hidden>Diktieren</button><button type="button" class="btn" id="ask" hidden>Mit KI auswerten</button><button type="button" class="btn" id="askCopy">Für KI-Chat kopieren</button></div></div>
+    <p class="hint" id="micHint" hidden>Zum Diktieren unter Windows: ins Feld klicken und Win + H drücken.</p></div>
+   <div id="aiOut" hidden></div>
+   <div><p class="lab2">Stimmung</p><div class="chips" data-f="mood" id="moods"></div></div>
+   <div class="two"><div><label for="setup">Setup</label><input class="field" id="setup" list="setups" placeholder="Breakout Retest"><datalist id="setups"></datalist></div>
+    <div><label for="market">Markt</label><input class="field" id="market" list="markets" placeholder="EUR/USD"><datalist id="markets"></datalist></div></div>
+   <div class="two"><div><p class="lab2">Richtung</p><div class="seg full" data-f="dir"><button type="button" data-v="long">Long</button><button type="button" data-v="short">Short</button></div></div>
+    <div><label for="tf">Zeitrahmen</label><input class="field" id="tf" list="tfs" placeholder="M15"><datalist id="tfs"><option value="M1"><option value="M5"><option value="M15"><option value="M30"><option value="H1"><option value="H4"><option value="D1"></datalist></div></div>
+   <div><div class="three"><div><label for="entry">Einstieg</label><input class="field" id="entry" inputmode="decimal"></div><div><label for="stop">Stop</label><input class="field" id="stop" inputmode="decimal"></div><div><label for="target">Ziel</label><input class="field" id="target" inputmode="decimal"></div></div>
+    <p class="hint" id="rr"></p></div>
+   <div><label for="at">Zeitpunkt</label><input class="field" id="at" type="datetime-local"><p class="hint">Leer lassen für jetzt.</p></div>
+  </div>
+  <div class="body" id="after" role="tabpanel" aria-labelledby="tabAfter" hidden>
+   <div><p class="lab2">Ergebnis</p><div class="seg full" data-f="status"><button type="button" data-v="offen">Offen</button><button type="button" data-v="gewinn">Gewinn</button><button type="button" data-v="verlust">Verlust</button><button type="button" data-v="be">Break-even</button></div></div>
+   <div><div class="three"><div><label for="exit">Ausstieg</label><input class="field" id="exit" inputmode="decimal"></div><div><label for="r">In R</label><input class="field" id="r" inputmode="decimal" placeholder="1,5"></div><div><label for="pnl" id="pnlLab">In €</label><input class="field" id="pnl" inputmode="decimal" placeholder="120"></div></div>
+    <p class="hint" id="rHint"></p></div>
+   <div><p class="lab2">Plan eingehalten?</p><div class="seg full" data-f="plan"><button type="button" data-v="ja">Ja</button><button type="button" data-v="teils">Teilweise</button><button type="button" data-v="nein">Nein</button></div></div>
+   <div><p class="lab2">Fehler</p><div class="chips" id="mistakes"></div><div class="addrow"><input class="field" id="mistakeNew" maxlength="40" placeholder="Eigener Fehler" aria-label="Eigener Fehler"><button type="button" class="btn" id="mistakeAdd">Hinzufügen</button></div></div>
+   <div><label for="lesson">Was nimmst du mit?</label><textarea class="field" id="lesson" placeholder="Was lief gut, was machst du nächstes Mal anders?"></textarea></div>
+  </div>
+  <footer><p id="msg" role="status"></p><button class="btn main" id="save">Speichern</button><button type="button" class="btn plain" id="del" hidden>Löschen</button></footer>
+ </div></form></dialog>
+
+<dialog id="settings" aria-labelledby="setTitle"><div class="bar-head"><h2 id="setTitle">Einstellungen</h2><button class="btn plain" id="setClose">Schließen</button></div>
+ <div class="set"><div><b>Darstellung</b></div><div class="seg" id="theme" role="group" aria-label="Darstellung"><button data-v="">Automatisch</button><button data-v="light">Hell</button><button data-v="dark">Dunkel</button></div></div>
+ <div class="set"><div><b>Währung</b></div><div class="seg" id="currency" role="group" aria-label="Währung"><button data-v="€">€</button><button data-v="$">$</button><button data-v="£">£</button><button data-v="CHF">CHF</button></div></div>
+ <div class="set"><div><b>Backup</b><p class="mute small">Alle Trades und Screenshots in einer Datei. Einträge sichert das Journal zusätzlich täglich im Ordner data/backups.</p></div><div class="acts"><a class="btn" href="/api/backup.zip" download>Herunterladen</a><button class="btn" id="restore">Einspielen</button><input type="file" id="restoreFile" accept=".zip,application/zip" hidden></div></div>
+ <div class="set"><div><b>Tabelle</b><p class="mute small">Alle Trades als CSV für Excel.</p></div><a class="btn" href="/api/export.csv" download>Exportieren</a></div>
+ <div class="set"><div><b>KI-Auswertung</b><p class="mute small" id="aiState"></p></div></div>
+ <p id="setMsg" role="status"></p>
+</dialog>
+<dialog id="zoom"><img alt="Screenshot in voller Größe"></dialog>
+<div id="toast" role="status" hidden><span></span><button class="link" hidden>Rückgängig</button></div>
+<script src="/web/app.js"></script>
+</body>
+</html>
