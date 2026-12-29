@@ -1,0 +1,4 @@
+anthropic>=0.40
+fastapi>=0.111
+python-dotenv>=1.0
+uvicorn>=0.29
