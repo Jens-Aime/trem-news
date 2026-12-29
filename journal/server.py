@@ -1,7 +1,12 @@
-"""Web server for the trading journal. Start with: python -m journal.server"""
+"""Web server for the trading journal.
+
+On this computer: python -m journal.server
+Online: app.py in the project root serves online_app()
+"""
 from __future__ import annotations
 
 import csv
+import html
 import io
 import logging
 import os
@@ -12,21 +17,24 @@ import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from journal import ai, stats
-from journal.store import MISTAKES, MOODS, Conflict, JournalStore
+from journal.login import COOKIE, MAX_AGE, MAX_FAILURES, Login
+from journal.store import MAX_IMAGE_BYTES, MISTAKES, MOODS, Conflict, JournalStore, LocalStore, PostgresStore
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = Path(__file__).with_name("web")
-MAX_BACKUP_BYTES = 2 * 1024**3
+_MIME = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
 
 logger = logging.getLogger(__name__)
 
@@ -48,20 +56,78 @@ def _csv_cell(value: Any) -> str:
     return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
-def create_app(store: JournalStore) -> FastAPI:
+def _small_page(content: str, status: int = 200) -> HTMLResponse:
+    page = (WEB / "login.html").read_text(encoding="utf-8").replace("<!-- content -->", content)
+    return HTMLResponse(page, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _login_page(error: str = "", status: int = 200) -> HTMLResponse:
+    return _small_page(
+        '<form method="post" action="/login"><label for="password">Passwort</label>'
+        '<input class="field" id="password" name="password" type="password" autocomplete="current-password" required autofocus>'
+        f'<p class="err" role="alert">{html.escape(error)}</p><button class="btn main">Anmelden</button></form>',
+        status,
+    )
+
+
+def create_app(store: JournalStore, password: str | None = None) -> FastAPI:
+    """With a password the journal is a public website behind a login, without one it only serves this computer."""
     app = FastAPI(title="Trading Journal", docs_url=None, redoc_url=None, openapi_url=None)
-    # Only this computer and the person's own Codespace may talk to the journal.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "*.app.github.dev"])
+    login = Login(password) if password else None
+    if login is None:
+        # Only this computer and the person's own Codespace may talk to the journal.
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "*.app.github.dev"])
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        path = request.url.path
+        if login and path != "/login" and not path.startswith("/web/") and not login.valid(request.cookies.get(COOKIE)):
+            return RedirectResponse("/login", 303) if path == "/" else JSONResponse({"detail": "Melde dich neu an."}, status_code=401)
         # Other websites cannot send this header, so they cannot change the journal.
-        if request.method not in ("GET", "HEAD") and request.headers.get("x-journal") != "1":
+        if request.method not in ("GET", "HEAD") and path != "/login" and request.headers.get("x-journal") != "1":
             return JSONResponse({"detail": "missing X-Journal header"}, status_code=403)
         response = await call_next(request)
-        if not request.url.path.startswith("/shots/"):
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Robots-Tag"] = "noindex"
+        if path.startswith("/web/"):
             response.headers["Cache-Control"] = "no-cache"
+        elif not path.startswith("/shots/"):
+            response.headers["Cache-Control"] = "no-store"
         return response
+
+    app.add_middleware(GZipMiddleware, minimum_size=2000, compresslevel=5)
+
+    if login:
+
+        @app.get("/login")
+        def login_page() -> Response:
+            return _login_page()
+
+        @app.post("/login")
+        async def log_in(request: Request) -> Response:
+            body = await request.body()
+            entered = parse_qs(body[:2000].decode("utf-8", "replace")).get("password", [""])[0]
+            # Vercel sets this header itself, so a visitor cannot fake it.
+            ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "")
+            return await run_in_threadpool(check_password, entered, ip)
+
+        def check_password(entered: str, ip: str) -> Response:
+            if store.failed_logins(ip) >= MAX_FAILURES:
+                return _login_page("Zu viele Versuche. Warte 15 Minuten.", 429)
+            if not login.matches(entered):
+                store.add_failed_login(ip)
+                return _login_page("Das Passwort stimmt nicht.", 401)
+            response = RedirectResponse("/", 303)
+            response.set_cookie(COOKIE, login.cookie(), max_age=MAX_AGE, httponly=True, secure=True, samesite="lax")
+            return response
+
+        @app.post("/api/logout")
+        def log_out() -> Response:
+            response = JSONResponse({"ok": True})
+            response.delete_cookie(COOKIE, httponly=True, secure=True, samesite="lax")
+            return response
 
     @app.exception_handler(ValueError)
     async def invalid(_request, exc: ValueError):
@@ -77,7 +143,7 @@ def create_app(store: JournalStore) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
     def state() -> dict[str, Any]:
-        return {"entries": store.entries(), "ai": ai.available(), "moods": MOODS, "mistakes": MISTAKES}
+        return {"entries": store.entries(), "ai": ai.available(), "moods": MOODS, "mistakes": MISTAKES, "login": login is not None}
 
     def entries_since(since: str) -> list[dict[str, Any]]:
         if not since:
@@ -117,16 +183,25 @@ def create_app(store: JournalStore) -> FastAPI:
         store.undelete(entry_id)
         return state()
 
+    @app.post("/api/entries/{entry_id}/restore")
+    def restore(entry_id: str, body: dict[str, Any] = Body()) -> dict[str, bool]:
+        return {"added": store.restore(entry_id, body)}
+
     @app.put("/api/shots/{shot_id}")
-    def upload(shot_id: str, body: dict[str, Any] = Body()) -> dict[str, str]:
-        return {"name": store.add_shot(shot_id, body.get("b64"))}
+    async def upload(shot_id: str, request: Request) -> dict[str, str]:
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_IMAGE_BYTES:
+                raise HTTPException(413, "Das Bild ist größer als 20 MB.")
+        return {"name": await run_in_threadpool(store.add_shot, shot_id, bytes(data))}
 
     @app.get("/shots/{name}")
-    def shot(name: str) -> FileResponse:
-        path = store.shot_path(name)
-        if not path.is_file():
+    def shot(name: str) -> Response:
+        data = store.read_shot(name)
+        if data is None:
             raise HTTPException(404)
-        return FileResponse(path, headers={"Cache-Control": "private, max-age=31536000, immutable"})
+        return Response(data, media_type=_MIME[name.rsplit(".", 1)[1]], headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
     @app.delete("/api/shots/{name}")
     def drop_shot(name: str) -> dict[str, bool]:
@@ -137,7 +212,9 @@ def create_app(store: JournalStore) -> FastAPI:
 
     @app.post("/api/evaluate")
     def evaluate(body: dict[str, Any] = Body()) -> dict[str, Any]:
-        shots = [(name, store.shot_path(name).read_bytes()) for name in body.get("shots", [])[:4]]
+        shots = [(name, store.read_shot(name)) for name in body.get("shots", [])[:4]]
+        if any(data is None for _, data in shots):
+            raise ValueError("Der Screenshot fehlt im Speicher. Füge ihn neu ein.")
         return ai.evaluate(str(body.get("note", "")), known_setups(), shots)
 
     @app.post("/api/evaluate/prompt")
@@ -160,11 +237,7 @@ def create_app(store: JournalStore) -> FastAPI:
     def review_prompt(body: dict[str, Any] = Body()) -> dict[str, str]:
         return {"text": ai.review_prompt(*review_input(body))}
 
-    # ── Export and backup ────────────────────────────────────────────────────
-
-    def download(data: bytes, media_type: str, ending: str) -> Response:
-        name = f"trading-journal-{datetime.now():%Y-%m-%d}.{ending}"
-        return Response(data, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    # ── Export ───────────────────────────────────────────────────────────────
 
     @app.get("/api/export.csv")
     def export_csv() -> Response:
@@ -172,23 +245,51 @@ def create_app(store: JournalStore) -> FastAPI:
         writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
         writer.writerow([title for title, _ in _CSV])
         writer.writerows([_csv_cell(entry[key]) for _, key in _CSV] for entry in store.entries())
-        return download(out.getvalue().encode("utf-8-sig"), "text/csv; charset=utf-8", "csv")
-
-    @app.get("/api/backup.zip")
-    def backup() -> Response:
-        return download(store.export_zip(), "application/zip", "zip")
-
-    @app.post("/api/restore")
-    async def restore(request: Request) -> dict[str, Any]:
-        data = bytearray()
-        async for chunk in request.stream():
-            data += chunk
-            if len(data) > MAX_BACKUP_BYTES:
-                raise HTTPException(413)
-        result = await run_in_threadpool(store.import_zip, bytes(data))
-        return {**result, **await run_in_threadpool(state)}
+        name = f"trading-journal-{datetime.now():%Y-%m-%d}.csv"
+        return Response(
+            out.getvalue().encode("utf-8-sig"), media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
 
     app.mount("/web", StaticFiles(directory=WEB), name="web")
+    return app
+
+
+def database_url() -> str:
+    """The address Vercel stores when a Postgres database is connected, whatever prefix it was given."""
+    found = {key: value for key, value in os.environ.items() if value.startswith(("postgres://", "postgresql://"))}
+    pooled = [key for key in found if key.endswith(("DATABASE_URL", "POSTGRES_URL"))]
+    key = min(pooled, key=lambda name: (name != "DATABASE_URL", name), default=None)
+    return found[key] if key else ""
+
+
+def online_app() -> FastAPI:
+    """The journal as a website: Postgres instead of files, and a password."""
+    url, password = database_url(), os.environ.get("JOURNAL_PASSWORD", "").strip()
+    missing = []
+    if not url:
+        missing.append("Verbinde in Vercel unter „Storage“ eine Neon-Datenbank mit diesem Projekt.")
+    if len(password) < 8:
+        missing.append("Lege in Vercel unter „Settings“, „Environment Variables“ ein <b>JOURNAL_PASSWORD</b> mit mindestens 8 Zeichen an.")
+    if missing:
+        app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+        app.mount("/web", StaticFiles(directory=WEB), name="web")
+        steps = "".join(f"<li>{step}</li>" for step in [*missing, "Starte danach unter „Deployments“ ein „Redeploy“."])
+        app.get("/{path:path}")(lambda path: _small_page(f"<h2>Fast fertig</h2><ol>{steps}</ol>", 503))
+        return app
+
+    app = create_app(PostgresStore(url), password)
+
+    import psycopg
+    import psycopg_pool
+
+    @app.exception_handler(psycopg.OperationalError)
+    @app.exception_handler(psycopg_pool.PoolTimeout)
+    async def database_down(request: Request, exc: Exception):
+        logger.error("database unavailable: %s", exc)
+        text = "Die Datenbank antwortet nicht. Versuch es gleich noch einmal."
+        return _login_page(text, 503) if request.url.path == "/login" else JSONResponse({"detail": text}, status_code=503)
+
     return app
 
 
@@ -202,7 +303,7 @@ def main() -> None:
             if "--open" in sys.argv:
                 webbrowser.open(url)
             return
-    store = JournalStore(Path(os.environ.get("JOURNAL_DATA") or ROOT / "data"))
+    store = LocalStore(Path(os.environ.get("JOURNAL_DATA") or ROOT / "data"))
     try:
         store.maintain()
     except Exception:

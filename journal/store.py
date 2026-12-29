@@ -1,27 +1,26 @@
 """
-Journal storage: entries in a local SQLite file, screenshots as image files.
+Journal storage. Two places, one behaviour:
 
-Everything lives in one data folder, which git ignores:
-  journal.db   entries, one JSON body per row
-  shots/       screenshots, named by random id
-  backups/     one copy of journal.db per day, the newest 14
+  LocalStore      on this computer: entries in data/journal.db (SQLite), screenshots in
+                  data/shots/, a daily copy of the entries in data/backups/
+  PostgresStore   online: entries and screenshots in a Postgres database
 """
 from __future__ import annotations
 
-import base64
-import binascii
-import io
 import json
+import logging
 import math
 import os
 import re
 import sqlite3
+import threading
 import time
-import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
+
+logger = logging.getLogger(__name__)
 
 MOODS = ["ruhig", "überzeugt", "unsicher", "ängstlich", "FOMO", "gierig", "Revanche", "ungeduldig", "müde"]
 MISTAKES = ["Zu früh rein", "Zu spät rein", "Zu früh raus", "Stop verschoben", "Ohne Stop", "Zu großes Risiko", "Kein Setup", "Overtrading"]
@@ -115,34 +114,24 @@ def clean(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 class JournalStore:
-    def __init__(self, data_dir: Path) -> None:
-        self.db_path = data_dir / "journal.db"
-        self.shots_dir = data_dir / "shots"
-        self.backups_dir = data_dir / "backups"
-        self.shots_dir.mkdir(parents=True, exist_ok=True)
-        self.backups_dir.mkdir(exist_ok=True)
-        with closing(self._connect()) as con, con:
-            con.execute("CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, at TEXT NOT NULL, body TEXT NOT NULL)")
-            columns = {row[1] for row in con.execute("PRAGMA table_info(entries)")}
-            if "rev" not in columns:
-                con.execute("ALTER TABLE entries ADD COLUMN rev INTEGER NOT NULL DEFAULT 1")
-            if "deleted_at" not in columns:
-                con.execute("ALTER TABLE entries ADD COLUMN deleted_at TEXT")
+    """Everything both places share. A subclass supplies the database and the screenshots."""
 
-    def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.db_path, timeout=10)
-        con.execute("PRAGMA synchronous = FULL")
-        return con
+    order = "rowid"  # column that grows with every new entry
+    lock_row = ""
+
+    @contextmanager
+    def _db(self, write: bool = False) -> Iterator[Callable[..., list[tuple]]]:
+        """A transaction. Yields run(sql, *values) -> rows; leaving with an error undoes it."""
+        raise NotImplementedError
 
     # ── Entries ──────────────────────────────────────────────────────────────
 
     def entries(self) -> list[dict[str, Any]]:
         """All entries, newest first. Bodies from older versions gain the newer fields."""
-        with closing(self._connect()) as con:
-            rows = con.execute(
-                "SELECT id, rev, body FROM entries WHERE deleted_at IS NULL ORDER BY at DESC, rowid DESC"
-            ).fetchall()
-        return [{**clean(json.loads(body)), "id": entry_id, "rev": rev} for entry_id, rev, body in rows]
+        with self._db() as run:
+            rows = run(f"SELECT id, rev, body FROM entries WHERE deleted_at IS NULL ORDER BY {self.order} DESC")
+        found = [{**clean(json.loads(body)), "id": entry_id, "rev": rev} for entry_id, rev, body in rows]
+        return sorted(found, key=lambda e: datetime.fromisoformat(e["at"]), reverse=True)
 
     def save(self, entry_id: str, raw: dict[str, Any], rev: int | None = None) -> None:
         """Create or replace an entry, then drop screenshots it no longer uses.
@@ -151,25 +140,31 @@ class JournalStore:
         """
         self._check_id(entry_id)
         entry = clean(raw)
-        missing = [name for name in entry["shots"] if not self.shot_path(name).is_file()]
-        if missing:
-            raise ValueError("Ein Screenshot fehlt auf der Festplatte. Entferne ihn und füge ihn neu ein.")
-        body = json.dumps(entry, ensure_ascii=False)
-        with closing(self._connect()) as con, con:
-            con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT rev, body, deleted_at FROM entries WHERE id = ?", (entry_id,)).fetchone()
+        if not all(self.has_shot(name) for name in entry["shots"]):
+            raise ValueError("Ein Screenshot fehlt im Speicher. Entferne ihn und füge ihn neu ein.")
+        with self._db(write=True) as run:
+            row = next(iter(run(f"SELECT rev, body, deleted_at FROM entries WHERE id = ? {self.lock_row}", entry_id)), None)
             if rev is not None and (row is None or row[2] is not None or row[0] != rev):
                 raise Conflict
-            con.execute(
+            run(
                 "INSERT INTO entries (id, at, body) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
                 "at = excluded.at, body = excluded.body, rev = entries.rev + 1, deleted_at = NULL",
-                (entry_id, entry["at"], body),
+                entry_id, entry["at"], json.dumps(entry, ensure_ascii=False),
             )
         for name in set(json.loads(row[1])["shots"] if row else []) - set(entry["shots"]):
             self.delete_shot(name)
 
+    def restore(self, entry_id: str, raw: dict[str, Any]) -> bool:
+        """Add an entry from a backup. An entry that already exists stays as it is."""
+        self._check_id(entry_id)
+        with self._db() as run:
+            if run("SELECT 1 FROM entries WHERE id = ? AND deleted_at IS NULL", entry_id):
+                return False
+        self.save(entry_id, raw)
+        return True
+
     def delete(self, entry_id: str) -> None:
-        """Move an entry to the trash. purge() removes it for good after 30 days."""
+        """Move an entry to the trash. maintain() removes it for good after 30 days."""
         self._set_deleted(entry_id, datetime.now(timezone.utc).isoformat())
 
     def undelete(self, entry_id: str) -> None:
@@ -177,8 +172,8 @@ class JournalStore:
 
     def _set_deleted(self, entry_id: str, when: str | None) -> None:
         self._check_id(entry_id)
-        with closing(self._connect()) as con, con:
-            con.execute("UPDATE entries SET deleted_at = ? WHERE id = ?", (when, entry_id))
+        with self._db(write=True) as run:
+            run("UPDATE entries SET deleted_at = ? WHERE id = ?", when, entry_id)
 
     @staticmethod
     def _check_id(entry_id: Any) -> None:
@@ -187,105 +182,196 @@ class JournalStore:
 
     # ── Screenshots ──────────────────────────────────────────────────────────
 
-    def add_shot(self, shot_id: str, data_b64: Any) -> str:
-        """Store a base64 image and return its file name."""
-        try:
-            data = base64.b64decode(data_b64, validate=True)
-        except (binascii.Error, TypeError, ValueError) as exc:
-            raise ValueError("invalid image data") from exc
-        return self._write_shot(shot_id, data)
-
-    def _write_shot(self, shot_id: str, data: bytes) -> str:
+    def add_shot(self, shot_id: str, data: bytes) -> str:
+        """Store an image and return its name."""
         self._check_id(shot_id)
         ext = _image_ext(data)
         if ext is None:
-            raise ValueError("unsupported image type")
+            raise ValueError("Dieses Format geht nicht. Nimm PNG oder JPEG.")
         if len(data) > MAX_IMAGE_BYTES:
-            raise ValueError("image too large")
-        path = self.shots_dir / f"{shot_id}.{ext}"
+            raise ValueError("Das Bild ist größer als 20 MB.")
+        name = f"{shot_id}.{ext}"
+        self._write_shot(name, data)
+        return name
+
+    def read_shot(self, name: str) -> bytes | None:
+        self._check_shot(name)
+        return self._read_shot(name)
+
+    def delete_shot(self, name: str) -> None:
+        """Remove a screenshot unless a saved or trashed entry still uses it."""
+        self._check_shot(name)
+        if name not in self._used_shots():
+            self._remove_shot(name)
+
+    @staticmethod
+    def _check_shot(name: Any) -> None:
+        if not isinstance(name, str) or not _SHOT.fullmatch(name):
+            raise ValueError("invalid screenshot name")
+
+    def _used_shots(self) -> set[str]:
+        with self._db() as run:
+            return {name for (body,) in run("SELECT body FROM entries") for name in json.loads(body)["shots"]}
+
+    def has_shot(self, name: str) -> bool:
+        raise NotImplementedError
+
+    def _read_shot(self, name: str) -> bytes | None:
+        raise NotImplementedError
+
+    def _write_shot(self, name: str, data: bytes) -> None:
+        raise NotImplementedError
+
+    def _remove_shot(self, name: str) -> None:
+        raise NotImplementedError
+
+    def _old_shots(self) -> list[str]:
+        """Names of the screenshots stored more than 30 days ago."""
+        raise NotImplementedError
+
+    # ── Upkeep ───────────────────────────────────────────────────────────────
+
+    def maintain(self) -> None:
+        """Run at startup: empty old trash and remove abandoned images."""
+        limit = (datetime.now(timezone.utc) - timedelta(days=TRASH_DAYS)).isoformat()
+        with self._db(write=True) as run:
+            run("DELETE FROM entries WHERE deleted_at < ?", limit)
+        for name in set(self._old_shots()) - self._used_shots():
+            self._remove_shot(name)
+
+
+class LocalStore(JournalStore):
+    def __init__(self, data_dir: Path) -> None:
+        self.db_path = data_dir / "journal.db"
+        self.shots_dir = data_dir / "shots"
+        self.backups_dir = data_dir / "backups"
+        self.shots_dir.mkdir(parents=True, exist_ok=True)
+        self.backups_dir.mkdir(exist_ok=True)
+        with self._db(write=True) as run:
+            run("CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, at TEXT NOT NULL, body TEXT NOT NULL)")
+            columns = {row[1] for row in run("PRAGMA table_info(entries)")}
+            if "rev" not in columns:
+                run("ALTER TABLE entries ADD COLUMN rev INTEGER NOT NULL DEFAULT 1")
+            if "deleted_at" not in columns:
+                run("ALTER TABLE entries ADD COLUMN deleted_at TEXT")
+
+    @contextmanager
+    def _db(self, write: bool = False) -> Iterator[Callable[..., list[tuple]]]:
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as con, con:
+            con.execute("PRAGMA synchronous = FULL")
+            if write:
+                con.execute("BEGIN IMMEDIATE")
+            yield lambda sql, *values: con.execute(sql, values).fetchall()
+
+    def has_shot(self, name: str) -> bool:
+        return (self.shots_dir / name).is_file()
+
+    def _read_shot(self, name: str) -> bytes | None:
+        return (self.shots_dir / name).read_bytes() if self.has_shot(name) else None
+
+    def _write_shot(self, name: str, data: bytes) -> None:
         # Write beside the target and rename, so a crash never leaves half an image.
-        partial = path.with_suffix(".part")
+        partial = self.shots_dir / f"{name}.part"
         with open(partial, "wb") as file:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(partial, path)
-        return path.name
+        os.replace(partial, self.shots_dir / name)
 
-    def shot_path(self, name: str) -> Path:
-        if not isinstance(name, str) or not _SHOT.fullmatch(name):
-            raise ValueError("invalid screenshot name")
-        return self.shots_dir / name
+    def _remove_shot(self, name: str) -> None:
+        (self.shots_dir / name).unlink(missing_ok=True)
 
-    def delete_shot(self, name: str) -> None:
-        """Remove a screenshot unless a saved or trashed entry still uses it."""
-        path = self.shot_path(name)
-        if name not in self._used_shots():
-            path.unlink(missing_ok=True)
-
-    def _used_shots(self) -> set[str]:
-        with closing(self._connect()) as con:
-            return {name for (body,) in con.execute("SELECT body FROM entries") for name in json.loads(body)["shots"]}
-
-    # ── Upkeep, backup, restore ──────────────────────────────────────────────
+    def _old_shots(self) -> list[str]:
+        oldest = time.time() - TRASH_DAYS * 86400
+        return [path.name for path in self.shots_dir.iterdir() if path.stat().st_mtime < oldest]
 
     def maintain(self) -> None:
-        """Run at startup: empty old trash, remove abandoned images, back up once a day."""
-        limit = (datetime.now(timezone.utc) - timedelta(days=TRASH_DAYS)).isoformat()
-        with closing(self._connect()) as con, con:
-            con.execute("DELETE FROM entries WHERE deleted_at < ?", (limit,))
-        used, oldest = self._used_shots(), time.time() - TRASH_DAYS * 86400
-        for path in self.shots_dir.iterdir():
-            if path.name not in used and path.stat().st_mtime < oldest:
-                path.unlink(missing_ok=True)
-
+        super().maintain()
         target = self.backups_dir / f"journal-{datetime.now():%Y-%m-%d}.db"
         if not target.exists():
             partial = target.with_suffix(".part")
             partial.unlink(missing_ok=True)
-            with closing(self._connect()) as con, closing(sqlite3.connect(partial)) as copy:
+            with closing(sqlite3.connect(self.db_path)) as con, closing(sqlite3.connect(partial)) as copy:
                 con.backup(copy)
             os.replace(partial, target)
         for path in sorted(self.backups_dir.glob("journal-*.db"))[:-BACKUPS_KEPT]:
             path.unlink()
 
-    def export_zip(self) -> bytes:
-        """Everything in one file: entries.json and the screenshots they use."""
-        entries = self.entries()
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("entries.json", json.dumps(entries, ensure_ascii=False, indent=1))
-            for name in dict.fromkeys(name for entry in entries for name in entry["shots"]):
-                if self.shot_path(name).is_file():
-                    archive.write(self.shot_path(name), f"shots/{name}", zipfile.ZIP_STORED)
-        return buffer.getvalue()
 
-    def import_zip(self, data: bytes) -> dict[str, int]:
-        """Add the entries of a backup. Entries that already exist stay as they are."""
-        invalid = ValueError("Das ist keine Backup-Datei dieses Journals.")
+class PostgresStore(JournalStore):
+    order = "seq"
+    lock_row = "FOR UPDATE"
+
+    def __init__(self, url: str) -> None:
+        from psycopg_pool import ConnectionPool  # only the online version needs the driver
+
+        # Hosted databases close idle connections and sit behind a pooler, which rules out prepared statements.
+        self._pool = ConnectionPool(
+            url, min_size=0, max_size=4, timeout=15, max_idle=60, open=False,
+            check=ConnectionPool.check_connection, kwargs={"prepare_threshold": None, "connect_timeout": 10},
+        )
+        self._setup_lock = threading.Lock()
+        self._is_set_up = False
+
+    def _set_up(self) -> None:
+        with self._setup_lock:
+            if self._is_set_up:
+                return
+            self._pool.open()
+            with self._pool.connection() as con:
+                con.execute("SELECT pg_advisory_xact_lock(841273)")  # two first requests at once
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, seq BIGSERIAL, at TEXT NOT NULL, "
+                    "body TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 1, deleted_at TEXT)"
+                )
+                con.execute("CREATE TABLE IF NOT EXISTS shots (name TEXT PRIMARY KEY, data BYTEA NOT NULL, added_at TIMESTAMPTZ NOT NULL DEFAULT now())")
+                con.execute("CREATE TABLE IF NOT EXISTS failed_logins (ip TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now())")
+            self._is_set_up = True
         try:
-            archive = zipfile.ZipFile(io.BytesIO(data))
-            incoming = json.loads(archive.read("entries.json"))
-        except (zipfile.BadZipFile, KeyError, ValueError) as exc:
-            raise invalid from exc
-        if not isinstance(incoming, list) or not all(isinstance(entry, dict) for entry in incoming):
-            raise invalid
-        existing = {entry["id"] for entry in self.entries()}
-        added = skipped = 0
-        for raw in incoming:
-            entry_id = raw.get("id")
-            if entry_id in existing or not isinstance(entry_id, str) or not _ID.fullmatch(entry_id):
-                skipped += 1
-                continue
-            entry = clean(raw)
-            shots = []
-            for name in entry["shots"]:
-                try:
-                    if archive.getinfo(f"shots/{name}").file_size <= MAX_IMAGE_BYTES:
-                        shots.append(self._write_shot(name.split(".")[0], archive.read(f"shots/{name}")))
-                except (KeyError, ValueError, zipfile.BadZipFile):
-                    continue
-            self.save(entry_id, {**entry, "shots": shots})
-            existing.add(entry_id)
-            added += 1
-        return {"added": added, "skipped": skipped}
+            self.maintain()
+        except Exception:
+            logger.exception("maintenance failed")
+
+    @contextmanager
+    def _db(self, write: bool = False) -> Iterator[Callable[..., list[tuple]]]:
+        self._set_up()
+        with self._pool.connection() as con:
+
+            def run(sql: str, *values: Any) -> list[tuple]:
+                cursor = con.execute(sql.replace("?", "%s"), values)
+                return cursor.fetchall() if cursor.description else []
+
+            yield run
+
+    def has_shot(self, name: str) -> bool:
+        with self._db() as run:
+            return bool(run("SELECT 1 FROM shots WHERE name = ?", name))
+
+    def _read_shot(self, name: str) -> bytes | None:
+        with self._db() as run:
+            rows = run("SELECT data FROM shots WHERE name = ?", name)
+        return bytes(rows[0][0]) if rows else None
+
+    def _write_shot(self, name: str, data: bytes) -> None:
+        with self._db(write=True) as run:
+            run("INSERT INTO shots (name, data) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET data = excluded.data, added_at = now()", name, data)
+
+    def _remove_shot(self, name: str) -> None:
+        with self._db(write=True) as run:
+            run("DELETE FROM shots WHERE name = ?", name)
+
+    def _old_shots(self) -> list[str]:
+        with self._db() as run:
+            return [name for (name,) in run("SELECT name FROM shots WHERE added_at < now() - make_interval(days => ?)", TRASH_DAYS)]
+
+    # ── Login attempts ───────────────────────────────────────────────────────
+
+    def failed_logins(self, ip: str) -> int:
+        """Wrong passwords from one address in the last 15 minutes."""
+        with self._db() as run:
+            return run("SELECT count(*) FROM failed_logins WHERE ip = ? AND at > now() - interval '15 minutes'", ip)[0][0]
+
+    def add_failed_login(self, ip: str) -> None:
+        with self._db(write=True) as run:
+            run("DELETE FROM failed_logins WHERE at < now() - interval '15 minutes'")
+            run("INSERT INTO failed_logins (ip) VALUES (?)", ip)

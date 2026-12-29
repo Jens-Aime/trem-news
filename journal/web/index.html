@@ -4,16 +4,17 @@
 <meta charset="utf-8">
 <title>Trading Journal</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="/web/icon.svg">
-<link rel="stylesheet" href="/web/style.css">
+<link rel="icon" href="web/icon.svg">
+<link rel="stylesheet" href="web/style.css">
 <script>try{const t=localStorage.getItem('journal-theme');if(t)document.documentElement.dataset.theme=t}catch{}</script>
 </head>
 <body>
-<p id="fail" hidden>Das Journal antwortet nicht. Starte es neu und lade die Seite noch einmal.</p>
+<p id="fail" hidden></p>
+<p id="loading" hidden>Deine Trades werden geladen …</p>
 
 <div id="app" hidden>
  <nav aria-label="Hauptmenü">
-  <a class="brand" href="#uebersicht"><img src="/web/icon.svg" alt="" width="30" height="30"><span>Trem Journal</span></a>
+  <a class="brand" href="#uebersicht"><img src="web/icon.svg" alt="" width="30" height="30"><span>Trem Journal</span></a>
   <a class="tab" href="#uebersicht"><svg viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-9"/><path d="M3 21h18"/></svg>Übersicht</a>
   <a class="tab" href="#trades"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>Trades</a>
   <a class="tab" href="#auswertung"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/></svg>Auswertung</a>
@@ -86,7 +87,7 @@
    <div><label for="note">Gedanken und Zustand</label>
     <div class="notebox"><textarea id="note" placeholder="Warum dieser Trade? Wie fühlst du dich gerade?"></textarea><p id="partial" aria-live="polite"></p>
      <div><button type="button" class="btn" id="mic" hidden>Diktieren</button><button type="button" class="btn" id="ask" hidden>Mit KI auswerten</button><button type="button" class="btn" id="askCopy">Für KI-Chat kopieren</button></div></div>
-    <p class="hint" id="micHint" hidden>Zum Diktieren unter Windows: ins Feld klicken und Win + H drücken.</p></div>
+    <p class="hint" id="micHint" hidden>Zum Diktieren: unter Windows Win + H drücken, am Handy das Mikrofon der Tastatur.</p></div>
    <div id="aiOut" hidden></div>
    <div><p class="lab2">Stimmung</p><div class="chips" data-f="mood" id="moods"></div></div>
    <div class="two"><div><label for="setup">Setup</label><input class="field" id="setup" list="setups" placeholder="Breakout Retest"><datalist id="setups"></datalist></div>
@@ -111,13 +112,15 @@
 <dialog id="settings" aria-labelledby="setTitle"><div class="bar-head"><h2 id="setTitle">Einstellungen</h2><button class="btn plain" id="setClose">Schließen</button></div>
  <div class="set"><div><b>Darstellung</b></div><div class="seg" id="theme" role="group" aria-label="Darstellung"><button data-v="">Automatisch</button><button data-v="light">Hell</button><button data-v="dark">Dunkel</button></div></div>
  <div class="set"><div><b>Währung</b></div><div class="seg" id="currency" role="group" aria-label="Währung"><button data-v="€">€</button><button data-v="$">$</button><button data-v="£">£</button><button data-v="CHF">CHF</button></div></div>
- <div class="set"><div><b>Backup</b><p class="mute small">Alle Trades und Screenshots in einer Datei. Die Einträge sichert das Journal zusätzlich beim ersten Start am Tag in data/backups.</p></div><div class="acts"><a class="btn" href="/api/backup.zip" download>Herunterladen</a><button class="btn" id="restore">Einspielen</button><input type="file" id="restoreFile" accept=".zip,application/zip" hidden></div></div>
+ <div class="set"><div><b>Backup</b><p class="mute small" id="backupHint">Alle Trades und Screenshots in einer Datei. Damit ziehst du auch von einem Rechner auf die Webseite um.</p></div><div class="acts"><button class="btn" id="backup">Herunterladen</button><button class="btn" id="restore">Einspielen</button><input type="file" id="restoreFile" accept=".zip,application/zip" hidden></div></div>
  <div class="set"><div><b>Tabelle</b><p class="mute small">Alle Trades als CSV für Excel.</p></div><a class="btn" href="/api/export.csv" download>Exportieren</a></div>
  <div class="set"><div><b>KI-Auswertung</b><p class="mute small" id="aiState"></p></div></div>
+ <div class="set" id="logoutRow" hidden><div><b>Anmeldung</b><p class="mute small">Dieses Gerät bleibt 180 Tage angemeldet.</p></div><button class="btn" id="logout">Abmelden</button></div>
  <p id="setMsg" role="status"></p>
 </dialog>
 <dialog id="zoom"><img alt="Screenshot in voller Größe"></dialog>
 <div id="toast" role="status" hidden><span></span><button class="link" hidden>Rückgängig</button></div>
-<script src="/web/app.js"></script>
+<script src="web/zip.js"></script>
+<script src="web/app.js"></script>
 </body>
 </html>

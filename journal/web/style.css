@@ -1,4 +1,4 @@
-@font-face{font-family:Geist;src:url(/web/geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:Geist;src:url(geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
 :root{color-scheme:light dark;
  --bg:light-dark(#f4f4f2,#0f1012);--panel:light-dark(#fff,#17181b);--raise:light-dark(#ececea,#222428);--line:light-dark(#e2e2df,#292b30);--edge:light-dark(#8d9098,#666a73);
  --ink:light-dark(#17181b,#f2f2f3);--mute:light-dark(#5d616a,#a0a4ad);--accent:light-dark(#3f51e0,#8f9cff);--fill:#4a5cf0;--soft:light-dark(#e5e8fd,#272c4f);
@@ -17,7 +17,7 @@ a{color:inherit;text-decoration:none}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .mute{color:var(--mute)}.small{font-size:13px}.win{color:var(--win)}.loss{color:var(--loss)}.center{text-align:center;margin-top:20px}
 .link{color:var(--accent);font-weight:500}.link:hover{text-decoration:underline}
-#fail{padding:40px;text-align:center}
+#fail,#loading{padding:40px;text-align:center}
 
 /* Frame */
 #app{display:grid;grid-template-columns:216px minmax(0,1fr);min-height:100%}
@@ -172,3 +172,9 @@ dialog::backdrop{background:#0009}
  #toast{bottom:84px}.seg.full button{padding:0 3px;font-size:14px}.body,.tabs,.side footer{padding-left:16px;padding-right:16px}
  #ed{width:100vw;height:100vh;height:100dvh;border-radius:0}#ed form{display:block;overflow:auto}.stage{height:42vh}.side{min-height:58vh}.body{overflow:visible}.side footer{position:sticky;bottom:0;background:var(--panel)}}
 @media(max-width:480px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpis div{border-top:1px solid var(--line)}.kpis div:nth-child(-n+2){border-top:0}.kpis div:nth-child(odd){border-left:0}.kpis div:nth-child(4){border-left:1px solid var(--line)}}
+
+/* Login and setup page */
+.gate{display:grid;place-items:center;padding:24px}.gate main{max-width:380px;padding:0}
+.gate h1{display:flex;align-items:center;gap:14px;margin-bottom:28px}.gate label{display:block;font-weight:500;margin-bottom:7px}
+.gate .field{min-height:48px;font-size:16px}.gate .btn{width:100%;min-height:48px;margin-top:16px}.gate .err{margin-top:10px}.gate .err:empty{display:none}
+.gate ol{padding-left:20px;margin:12px 0 0;display:grid;gap:10px}

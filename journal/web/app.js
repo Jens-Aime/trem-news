@@ -30,13 +30,15 @@ const tone = n => n > 0 ? 'win' : n < 0 ? 'loss' : '';
 const valued = n => n == null ? '–' : `<span class="${tone(n)}">${val(n)}</span>`;
 
 /* ── Server ── */
-const request = async (method, path, body, raw) => {
-  const r = await fetch('/api/' + path, {method, headers: {'X-Journal': '1', ...(raw ? {} : {'Content-Type': 'application/json'})}, body: raw ? body : body && JSON.stringify(body)});
+const request = async (method, path, body) => {
+  const binary = body instanceof Blob;
+  const r = await fetch('/api/' + path, {method, headers: {'X-Journal': '1', ...(body && !binary ? {'Content-Type': 'application/json'} : {})}, body: binary || !body ? body : JSON.stringify(body)});
+  if (r.status === 401) location.replace('/login');
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(typeof data.detail === 'string' ? data.detail : 'Fehler ' + r.status), {status: r.status});
   return data;
 };
-const offline = e => e instanceof TypeError ? 'Das Journal antwortet nicht. Läuft es noch?' : e.message;
+const offline = e => e instanceof TypeError ? 'Keine Verbindung zum Journal.' : e.message;
 const dropShot = name => request('DELETE', 'shots/' + name).catch(() => {});
 const src = name => '/shots/' + encodeURIComponent(name);
 
@@ -91,7 +93,7 @@ const loadReport = async () => {
 const render = state => {
   ({entries, moods, mistakes: presetMistakes, ai: hasAi} = state);
   $('ask').hidden = $('review').hidden = !hasAi; $('askCopy').hidden = $('reviewCopy').hidden = hasAi;
-  $('aiState').textContent = hasAi ? 'Eingeschaltet. Screenshots und Notizen gehen nur beim Klick auf Auswerten an Claude.' : 'Ohne API-Schlüssel kopierst du Anfragen in einen KI-Chat. Mit einem Claude-API-Schlüssel in der Datei .env läuft die Auswertung direkt hier.';
+  $('aiState').textContent = hasAi ? 'Eingeschaltet. Screenshots und Notizen gehen nur beim Klick auf Auswerten an Claude.' : `Ohne API-Schlüssel kopierst du Anfragen in einen KI-Chat. Mit einem Claude-API-Schlüssel ${state.login ? 'als ANTHROPIC_API_KEY in den Vercel-Einstellungen' : 'in der Datei .env'} läuft die Auswertung direkt hier.`; $('logoutRow').hidden = !state.login;
   $('reviewHint').textContent = hasAi ? 'Claude deutet deine Kennzahlen und Notizen im gewählten Zeitraum.' : 'Kopiert Kennzahlen und Notizen als fertige Anfrage, zum Beispiel für Claude.';
   const names = key => [...new Set(entries.map(t => t[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
   const options = list => list.map(n => `<option value="${esc(n)}">`).join(''), old = $('fSetup').value, setups = names('setup');
@@ -229,7 +231,7 @@ $('reviewCopy').onclick = async () => { try { await copy((await request('POST', 
 
 /* ── Editor ── */
 const TEXT = ['note', 'setup', 'market', 'tf', 'at', 'lesson'], PRICE = ['entry', 'stop', 'target', 'exit'], NUM = [...PRICE, 'r', 'pnl'];
-const blank = () => ({id: null, note: '', setup: '', market: '', tf: '', dir: '', mood: '', entry: '', stop: '', target: '', exit: '', status: 'offen', r: '', pnl: '', plan: '', mistakes: [], lesson: '', at: '', shots: [], ai: null, auto: false});
+const blank = () => ({id: null, note: '', setup: '', market: '', tf: '', dir: '', mood: '', entry: '', stop: '', target: '', exit: '', status: 'offen', r: '', pnl: '', plan: '', mistakes: [], lesson: '', at: '', shots: [], ai: null, auto: false, nid: ''});
 let cur = blank(), draft = blank(), orig = '', sel = 0, busy = false, armed = '';
 try { const d = JSON.parse(pref.get('draft', 'null')); if (d) draft = {...blank(), ...d, id: null} } catch {}
 const isEmpty = e => !e.note && !e.setup && !e.market && !e.shots.length && !e.entry;
@@ -317,7 +319,16 @@ const addMistake = () => { const m = $('mistakeNew').value.trim(); if (!m) retur
 $('mistakeAdd').onclick = addMistake; $('mistakeNew').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addMistake() } };
 
 /* Screenshots */
-const b64 = f => new Promise((ok, no) => { const r = new FileReader; r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(f) });
+/* The website accepts 4.5 MB per request, so a large picture becomes a WebP in the same size on screen */
+const shrink = async file => {
+  if (file.size <= 1.5e6 || file.type === 'image/gif') return file;
+  try {
+    const bitmap = await createImageBitmap(file), scale = Math.min(1, 3840 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale); canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const small = await new Promise(ok => canvas.toBlob(ok, 'image/webp', .92)); return small && small.size < file.size ? small : file;
+  } catch { return file }
+};
+const uploadShot = async (id, file) => (await request('PUT', 'shots/' + id, await shrink(file))).name;
 const addFiles = files => {
   const list = [...files].filter(f => f.type.startsWith('image/')); if (!list.length || busy || !booted || $('settings').open) return;
   if (!$('ed').open) openNew(); const target = cur;
@@ -326,7 +337,7 @@ const addFiles = files => {
     try {
       if (!/^image\/(png|jpeg|webp|gif)$/.test(f.type)) throw new Error('Dieses Format geht nicht. Nimm PNG oder JPEG.');
       if (f.size > 20 * 1024 * 1024) throw new Error('Das Bild ist größer als 20 MB.');
-      s.name = (await request('PUT', 'shots/' + newId(), {b64: await b64(f)})).name;
+      s.name = await uploadShot(newId(), f);
       if (!target.shots.includes(s) || (target !== cur && target !== draft)) dropShot(s.name);
     } catch (e) { s.err = e.status || e instanceof TypeError ? 'Nicht gespeichert. Entferne das Bild und füge es neu ein.' : e.message }
     if (cur === target) { drawShots(); keep() }
@@ -349,10 +360,10 @@ document.addEventListener('dragover', e => { e.preventDefault(); if (e.dataTrans
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('over-drop') });
 document.addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over-drop'); addFiles(e.dataTransfer.files) });
 
-/* Dictation: the browser's own speech recognition (Chrome, Edge) */
+/* Dictation: the browser's own speech recognition (Chrome, Edge, Safari) */
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition; let rec = null, listening = false;
 const stopMic = () => { if (listening) rec.stop() };
-const noMic = () => { $('mic').hidden = true; $('micHint').hidden = false };
+const noMic = text => { if (text) say(text, 1); $('mic').hidden = true; $('micHint').hidden = false };
 if (Rec) {
   rec = new Rec; rec.lang = 'de-DE'; rec.continuous = true; rec.interimResults = true; $('mic').hidden = false;
   const state = on => { listening = on; $('mic').textContent = on ? 'Aufnahme stoppen' : 'Diktieren'; $('mic').classList.toggle('on', on); if (!on) $('partial').textContent = '' };
@@ -362,7 +373,7 @@ if (Rec) {
     for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (!e.results[i].isFinal) live += t; else if ($('ed').open) { cur.note = (cur.note.trimEnd() + ' ' + t.trim()).trim(); $('note').value = cur.note; keep() } }
     $('partial').textContent = live;
   };
-  rec.onerror = e => { if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) { say('Das Mikrofon ist nicht freigegeben.', 1); noMic() } else if (['network', 'language-not-supported'].includes(e.error)) { say('Diktat ist in diesem Browser nicht verfügbar.', 1); noMic() } };
+  rec.onerror = e => { if (['not-allowed', 'service-not-allowed', 'audio-capture'].includes(e.error)) noMic('Das Mikrofon ist nicht freigegeben.'); else if (['network', 'language-not-supported'].includes(e.error)) noMic('Diktat ist in diesem Browser nicht verfügbar.') };
   $('mic').onclick = () => { if (listening) return rec.stop(); try { rec.start() } catch {} };
 } else noMic();
 
@@ -403,9 +414,11 @@ $('form').onsubmit = async e => {
   const name = cur.setup.trim(), same = entries.find(t => t.id !== cur.id && t.setup.toLowerCase() === name.toLowerCase());
   /* an untouched time keeps its seconds, so trades within one minute stay in order */
   const at = !cur.at ? new Date : cur.iso && localTime(cur.iso) === cur.at ? new Date(cur.iso) : new Date(cur.at);
-  const {id, rev, iso, auto, ...rest} = cur, body = {...rest, ...n, setup: same ? same.setup : name, at: at.toISOString(), shots: cur.shots.map(s => s.name), ...(id ? {rev} : {})};
+  /* the id is set before the first try, so saving again after a lost answer cannot create a second trade */
+  if (!cur.id && !cur.nid) { cur.nid = newId(); keep() }
+  const {id, rev, iso, auto, nid, ...rest} = cur, body = {...rest, ...n, setup: same ? same.setup : name, at: at.toISOString(), shots: cur.shots.map(s => s.name), ...(id ? {rev} : {})};
   busy = true; $('save').disabled = true; say('Wird gespeichert …');
-  try { const state = await request('PUT', 'entries/' + (id || newId()), body); if (!id) { cur = blank(); keep() } shut(); await render(state); toast('Gespeichert') }
+  try { const state = await request('PUT', 'entries/' + (id || nid), body); if (!id) { cur = blank(); keep() } shut(); await render(state); toast('Gespeichert') }
   catch (e) { say(e.status === 409 ? 'Dieser Trade wurde in einem anderen Fenster geändert. Schließ ihn und öffne ihn neu.' : `Nicht gespeichert. ${offline(e)} Deine Eingaben sind noch da.`, 1) }
   finally { busy = false; $('save').disabled = false }
 };
@@ -420,10 +433,46 @@ const setCurrency = v => { currency = v; pref.set('currency', v); press($('curre
 $('openSettings').onclick = () => { $('setMsg').textContent = ''; $('settings').showModal() }; $('setClose').onclick = () => $('settings').close();
 $('theme').onclick = e => { const v = e.target.dataset.v; if (v === undefined) return; press($('theme'), v); pref.set('theme', v); if (v) document.documentElement.dataset.theme = v; else delete document.documentElement.dataset.theme };
 $('currency').onclick = e => { const v = e.target.dataset.v; if (v) { setCurrency(v); drawList(); drawRecent(); if (report) { drawOverview(); drawGroups() } } };
+const tell = text => $('setMsg').textContent = text;
+$('logout').onclick = () => request('POST', 'logout').then(() => location.replace('/login')).catch(e => tell(offline(e)));
+let link = null;
+$('backup').onclick = async () => {
+  $('backup').disabled = true;
+  try {
+    const {entries: all} = await request('GET', 'state'), names = [...new Set(all.flatMap(t => t.shots))], files = [], lost = new Set();
+    for (const name of names) {
+      tell(`Bild ${files.length + lost.size + 1} von ${names.length} wird geladen …`);
+      const r = await fetch(src(name)); if (r.ok) files.push(['shots/' + name, new Uint8Array(await r.arrayBuffer())]); else if (r.status === 404) lost.add(name); else throw new Error('Ein Bild ließ sich nicht laden. Versuch es noch einmal.');
+    }
+    const list = all.map(({rev, ...t}) => ({...t, shots: t.shots.filter(name => !lost.has(name))}));
+    if (link) URL.revokeObjectURL(link); link = URL.createObjectURL(zip([['entries.json', new TextEncoder().encode(JSON.stringify(list, null, 1))], ...files]));
+    const a = document.createElement('a'); a.href = link; a.download = `trading-journal-${dayKey(new Date)}.zip`; a.click();
+    tell(`${list.length} ${list.length === 1 ? 'Trade' : 'Trades'} und ${files.length} ${files.length === 1 ? 'Bild' : 'Bilder'} gesichert.${lost.size ? ` ${lost.size} Bilder fehlen auf dem Server.` : ''}`);
+  } catch (e) { tell(offline(e)) } finally { $('backup').disabled = false }
+};
 $('restore').onclick = () => $('restoreFile').click();
 $('restoreFile').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return; $('setMsg').textContent = 'Backup wird eingespielt …';
-  try { const s = await request('POST', 'restore', f, true); render(s); $('setMsg').textContent = `${s.added} ${s.added === 1 ? 'Trade' : 'Trades'} hinzugefügt${s.skipped ? `, ${s.skipped} schon vorhanden` : ''}.` } catch (err) { $('setMsg').textContent = offline(err) }
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  let archive, list, added = 0, skipped = 0;
+  try { archive = unzip(new Uint8Array(await f.arrayBuffer())); list = JSON.parse(new TextDecoder().decode(await archive.get('entries.json').read())) } catch {}
+  if (!Array.isArray(list) || !list.every(t => t && /^[0-9a-f]{32}$/.test(t.id))) return tell('Das ist keine Backup-Datei dieses Journals.');
+  $('restore').disabled = true; busy = true;
+  try {
+    const known = new Set((await request('GET', 'state')).entries.map(t => t.id));
+    /* oldest first, so trades with the same time keep their order */
+    for (const t of list.reverse()) {
+      if (known.has(t.id)) { skipped++; continue }
+      tell(`Trade ${added + skipped + 1} von ${list.length} wird übernommen …`);
+      const shots = [];
+      for (const name of Array.isArray(t.shots) ? t.shots : []) {
+        const [, id, ext] = /^([0-9a-f]{32})\.(png|jpg|webp|gif)$/.exec(name) || [], file = archive.get('shots/' + name);
+        if (id && file) shots.push(await uploadShot(id, new Blob([await file.read()], {type: 'image/' + ext.replace('jpg', 'jpeg')})));
+      }
+      if ((await request('POST', `entries/${t.id}/restore`, {...t, shots})).added) added++; else skipped++;
+    }
+    tell(`${added} ${added === 1 ? 'Trade' : 'Trades'} hinzugefügt${skipped ? `, ${skipped} schon vorhanden` : ''}.`);
+  } catch (err) { tell(`${added} Trades übernommen, dann abgebrochen: ${offline(err)} Spiel die Datei noch einmal ein, dann geht es dort weiter.`) }
+  finally { busy = false; $('restore').disabled = false; request('GET', 'state').then(render).catch(() => {}) }
 };
 
 /* ── Keyboard, start ── */
@@ -434,15 +483,17 @@ document.addEventListener('keydown', e => {
   if (typing || e.ctrlKey || e.metaKey || e.altKey || !booted || $('settings').open) return;
   if (e.key === 'n') { e.preventDefault(); openNew() } else if (e.key === '/' && entries.length) { e.preventDefault(); location.hash = 'trades'; setTimeout(() => $('q').focus()) }
 });
-/* Pick up changes from another window */
-addEventListener('focus', () => { if (booted && !busy && !$('ed').open) request('GET', 'state').then(s => { if (!$('ed').open && JSON.stringify(s.entries) !== JSON.stringify(entries)) render(s) }).catch(() => {}) });
+/* Pick up changes from another window or device */
+const refresh = () => { if (booted && !busy && !$('ed').open) request('GET', 'state').then(s => { if (!busy && !$('ed').open && JSON.stringify(s.entries) !== JSON.stringify(entries)) render(s) }).catch(() => {}) };
+addEventListener('focus', refresh); $('ed').addEventListener('close', () => setTimeout(refresh));
 
 { const c = [[150, 132], [132, 144], [144, 120], [120, 128], [128, 108], [108, 118], [118, 104], [104, 116], [116, 106], [106, 112], [112, 84], [84, 92], [92, 62], [62, 70], [70, 40]];
   $('candles').innerHTML = '<path d="M20 100H540" stroke="var(--edge)" stroke-dasharray="4 6"/>' + c.map(([o, k], i) => { const x = 38 + i * 35, top = Math.min(o, k), col = `var(--${k < o ? 'win' : 'loss'})`; return `<path d="M${x} ${top - 12}V${Math.max(o, k) + 11}" stroke="${col}" stroke-width="2"/><rect x="${x - 9}" y="${top}" width="18" height="${Math.abs(o - k)}" rx="2" fill="${col}"/>` }).join('') }
 
 setCurrency(currency); press($('theme'), pref.get('theme', '')); press($('period'), period); press($('unit'), unit);
+$('loading').hidden = false;
 request('GET', 'state').then(async state => {
-  $('app').hidden = false; booted = true; cur = draft; keep();
+  $('loading').hidden = true; $('app').hidden = false; booted = true; cur = draft; keep();
   const has = u => state.entries.some(t => t[u] != null); if (!has(unit) && has(unit === 'r' ? 'pnl' : 'r')) { unit = unit === 'r' ? 'pnl' : 'r'; press($('unit'), unit) }
   await render(state);
-}).catch(e => { console.error(e); $('fail').hidden = false });
+}).catch(e => { console.error(e); $('loading').hidden = true; $('fail').textContent = `${offline(e)} Lade die Seite noch einmal.`; $('fail').hidden = false });

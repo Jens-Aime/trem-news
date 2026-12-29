@@ -119,7 +119,7 @@ def review_prompt(report: dict[str, Any], entries: list[dict[str, Any]]) -> str:
     def compact(row: dict[str, Any]) -> dict[str, Any]:
         out = {
             "trades": row["closed"], "gewonnen": row["wins"], "verloren": row["losses"],
-            "trefferquote": None if row["rate"] is None else f"{row['rate']:.0%}",
+            "trefferquote": None if row["rate"] is None else f"{int(row['rate'] * 100 + 0.5)}%",
             "summe": row["sum"], "schnitt": row["avg"], "profitfaktor": row["profit_factor"],
         }
         return {"name": row["name"], **out} if "name" in row else out
