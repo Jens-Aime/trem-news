@@ -111,7 +111,7 @@
 <dialog id="settings" aria-labelledby="setTitle"><div class="bar-head"><h2 id="setTitle">Einstellungen</h2><button class="btn plain" id="setClose">Schließen</button></div>
  <div class="set"><div><b>Darstellung</b></div><div class="seg" id="theme" role="group" aria-label="Darstellung"><button data-v="">Automatisch</button><button data-v="light">Hell</button><button data-v="dark">Dunkel</button></div></div>
  <div class="set"><div><b>Währung</b></div><div class="seg" id="currency" role="group" aria-label="Währung"><button data-v="€">€</button><button data-v="$">$</button><button data-v="£">£</button><button data-v="CHF">CHF</button></div></div>
- <div class="set"><div><b>Backup</b><p class="mute small">Alle Trades und Screenshots in einer Datei. Einträge sichert das Journal zusätzlich täglich im Ordner data/backups.</p></div><div class="acts"><a class="btn" href="/api/backup.zip" download>Herunterladen</a><button class="btn" id="restore">Einspielen</button><input type="file" id="restoreFile" accept=".zip,application/zip" hidden></div></div>
+ <div class="set"><div><b>Backup</b><p class="mute small">Alle Trades und Screenshots in einer Datei. Die Einträge sichert das Journal zusätzlich beim ersten Start am Tag in data/backups.</p></div><div class="acts"><a class="btn" href="/api/backup.zip" download>Herunterladen</a><button class="btn" id="restore">Einspielen</button><input type="file" id="restoreFile" accept=".zip,application/zip" hidden></div></div>
  <div class="set"><div><b>Tabelle</b><p class="mute small">Alle Trades als CSV für Excel.</p></div><a class="btn" href="/api/export.csv" download>Exportieren</a></div>
  <div class="set"><div><b>KI-Auswertung</b><p class="mute small" id="aiState"></p></div></div>
  <p id="setMsg" role="status"></p>
