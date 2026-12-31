@@ -177,4 +177,5 @@ dialog::backdrop{background:#0009}
 .gate{display:grid;place-items:center;padding:24px}.gate main{max-width:380px;padding:0}
 .gate h1{display:flex;align-items:center;gap:14px;margin-bottom:28px}.gate label{display:block;font-weight:500;margin-bottom:7px}
 .gate .field{min-height:48px;font-size:16px}.gate .btn{width:100%;min-height:48px;margin-top:16px}.gate .err{margin-top:10px}.gate .err:empty{display:none}
+.gate .hint{margin:8px 0 22px}.gate .field+label{margin-top:16px}
 .gate ol{padding-left:20px;margin:12px 0 0;display:grid;gap:10px}

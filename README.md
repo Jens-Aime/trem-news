@@ -4,11 +4,14 @@ Setups per Screenshot sammeln, Gedanken dazu festhalten, sehen was funktioniert.
 
 ## Online mit Vercel
 
-1. Auf [vercel.com/new](https://vercel.com/new) mit GitHub anmelden und `trem-news` importieren. Unter „Environment Variables“ `JOURNAL_PASSWORD` mit einem eigenen Passwort (mindestens 8 Zeichen) anlegen, dann „Deploy“.
+1. Auf [vercel.com/new](https://vercel.com/new) mit GitHub anmelden, `trem-news` importieren und „Deploy“ wählen.
 2. Im Projekt unter „Storage“ eine Neon-Datenbank anlegen (Region Frankfurt) und mit dem Projekt verbinden.
 3. Unter „Deployments“ beim neuesten Eintrag „Redeploy“ wählen.
+4. Die Seite öffnen und dein Passwort festlegen. Das geht nur einmal, mach es also gleich.
 
-Danach öffnest du das Journal auf jedem Gerät über die Adresse, die Vercel anzeigt. Bis alles eingerichtet ist, zeigt die Seite, welcher Schritt fehlt. Jede Änderung am Standard-Branch geht von selbst online.
+Danach öffnest du das Journal auf jedem Gerät über dieselbe Adresse. Jede Änderung am Standard-Branch geht von selbst online.
+
+Passwort vergessen? Leg in den Vercel-Einstellungen unter „Environment Variables“ ein neues als `JOURNAL_PASSWORD` an (mindestens 8 Zeichen) und starte ein „Redeploy“. Es ersetzt das alte und meldet alle Geräte ab.
 
 ## Auf dem eigenen Rechner
 
@@ -44,7 +47,7 @@ Für die Auswertung direkt im Journal braucht es einen Claude-API-Schlüssel: on
 
 ## Daten
 
-- **Online** liegen Trades und Screenshots in deiner Neon-Datenbank, erreichbar nur mit deinem Passwort. Ein neues Passwort meldet alle Geräte ab.
+- **Online** liegen Trades und Screenshots in deiner Neon-Datenbank, erreichbar nur mit deinem Passwort.
 - **Auf dem eigenen Rechner** liegen sie im Ordner `data/`, nicht auf GitHub. Eine Kopie der Einträge ohne Screenshots landet beim ersten Start am Tag in `data/backups/`, die neuesten 14 bleiben.
 - **Backup und Umzug:** Unter „Einstellungen“ lädst du alle Trades und Screenshots als Datei herunter und spielst sie hier oder dort wieder ein. Vorhandene Trades bleiben dabei unverändert.
 - Screenshots über 1,5 MB speichert das Journal als WebP.

@@ -39,6 +39,10 @@ class Conflict(Exception):
     """The entry changed since the browser loaded it."""
 
 
+class StoreDown(Exception):
+    """The online database does not answer."""
+
+
 def _image_ext(data: bytes) -> str | None:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
@@ -326,6 +330,7 @@ class PostgresStore(JournalStore):
                 )
                 con.execute("CREATE TABLE IF NOT EXISTS shots (name TEXT PRIMARY KEY, data BYTEA NOT NULL, added_at TIMESTAMPTZ NOT NULL DEFAULT now())")
                 con.execute("CREATE TABLE IF NOT EXISTS failed_logins (ip TEXT NOT NULL, at TIMESTAMPTZ NOT NULL DEFAULT now())")
+                con.execute("CREATE TABLE IF NOT EXISTS login (only_row BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row), secret BYTEA NOT NULL)")
             self._is_set_up = True
         try:
             self.maintain()
@@ -334,14 +339,20 @@ class PostgresStore(JournalStore):
 
     @contextmanager
     def _db(self, write: bool = False) -> Iterator[Callable[..., list[tuple]]]:
-        self._set_up()
-        with self._pool.connection() as con:
+        import psycopg
+        import psycopg_pool
 
-            def run(sql: str, *values: Any) -> list[tuple]:
-                cursor = con.execute(sql.replace("?", "%s"), values)
-                return cursor.fetchall() if cursor.description else []
+        try:
+            self._set_up()
+            with self._pool.connection() as con:
 
-            yield run
+                def run(sql: str, *values: Any) -> list[tuple]:
+                    cursor = con.execute(sql.replace("?", "%s"), values)
+                    return cursor.fetchall() if cursor.description else []
+
+                yield run
+        except (psycopg.OperationalError, psycopg_pool.PoolTimeout) as exc:
+            raise StoreDown(str(exc)) from exc
 
     def has_shot(self, name: str) -> bool:
         with self._db() as run:
@@ -364,7 +375,17 @@ class PostgresStore(JournalStore):
         with self._db() as run:
             return [name for (name,) in run("SELECT name FROM shots WHERE added_at < now() - make_interval(days => ?)", TRASH_DAYS)]
 
-    # ── Login attempts ───────────────────────────────────────────────────────
+    # ── Login ────────────────────────────────────────────────────────────────
+
+    def login_secret(self) -> bytes | None:
+        with self._db() as run:
+            rows = run("SELECT secret FROM login")
+        return bytes(rows[0][0]) if rows else None
+
+    def set_login_secret(self, secret: bytes) -> bool:
+        """False when there already is a password: only the first one counts."""
+        with self._db(write=True) as run:
+            return bool(run("INSERT INTO login (secret) VALUES (?) ON CONFLICT DO NOTHING RETURNING 1", secret))
 
     def failed_logins(self, ip: str) -> int:
         """Wrong passwords from one address in the last 15 minutes."""

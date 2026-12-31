@@ -26,7 +26,7 @@ def empty_postgres():
     import psycopg
 
     with psycopg.connect(DATABASE) as con:
-        con.execute("DROP TABLE IF EXISTS entries, shots, failed_logins")
+        con.execute("DROP TABLE IF EXISTS entries, shots, failed_logins, login")
     return PostgresStore(DATABASE)
 
 
@@ -256,10 +256,37 @@ def test_login_and_logout(website):
     assert website.get("/api/state").status_code == 401
 
 
+def test_first_visitor_chooses_the_password(website, monkeypatch):
+    monkeypatch.delenv("JOURNAL_PASSWORD")
+
+    def visitor():
+        return TestClient(online_app(), base_url="https://journal.example", headers={"X-Journal": "1"}, follow_redirects=False)
+
+    first, other = visitor(), visitor()
+    assert first.get("/").headers["location"] == "/login" and first.get("/api/state").status_code == 401
+    assert "Leg dein Passwort fest" in first.get("/login").text
+    assert "zu kurz" in first.post("/login", content="password=kurz&repeat=kurz").text
+    assert "verschieden" in first.post("/login", content="password=mein-passwort&repeat=mein-passwrot").text
+    assert "Leg dein Passwort fest" in other.get("/login").text
+    assert first.post("/login", content="password=mein-passwort&repeat=mein-passwort").status_code == 303
+    assert first.get("/api/state").status_code == 200
+    # Nobody can choose again, also on a server that started earlier or later.
+    for late in (other, visitor()):
+        assert late.post("/login", content="password=uebernahme&repeat=uebernahme").status_code == 401
+        assert "Leg dein Passwort fest" not in late.get("/login").text
+        assert late.post("/login", content="password=mein-passwort").status_code == 303
+        assert late.get("/api/state").status_code == 200
+    # A forgotten password is replaced in the Vercel settings.
+    monkeypatch.setenv("JOURNAL_PASSWORD", "ganz-neues")
+    reset = visitor()
+    assert reset.post("/login", content="password=mein-passwort").status_code == 401
+    assert reset.post("/login", content="password=ganz-neues").status_code == 303
+
+
 def test_forged_and_expired_cookies(monkeypatch):
-    login = Login("geheim-genug")
+    login = Login.from_password("geheim-genug")
     good = login.cookie()
-    assert login.valid(good) and not Login("anderes-passwort").valid(good)
+    assert login.valid(good) and not Login.from_password("anderes-passwort").valid(good)
     expires, signature = good.split(".")
     for bad in (None, "", ".", "x", f"{int(expires) + 1}.{signature}", f"{expires}.", f"{expires}.ä", f"²{expires}.{signature}"):
         assert not login.valid(bad)
@@ -278,7 +305,7 @@ def test_unfinished_setup_says_what_is_missing(monkeypatch):
     for key in [key for key, value in os.environ.items() if value.startswith("postgres")] + ["JOURNAL_PASSWORD"]:
         monkeypatch.delenv(key, raising=False)
     page = TestClient(online_app()).get("/")
-    assert page.status_code == 503 and "Neon" in page.text and "JOURNAL_PASSWORD" in page.text
+    assert page.status_code == 503 and "Neon" in page.text
     monkeypatch.setenv("STORAGE_DATABASE_URL_UNPOOLED", "postgresql://direct/x")
     monkeypatch.setenv("STORAGE_DATABASE_URL", "postgresql://pooled/x")
     assert database_url() == "postgresql://pooled/x"
@@ -290,3 +317,6 @@ def test_database_outage_is_explained(monkeypatch):
     monkeypatch.setattr("psycopg_pool.ConnectionPool.connection", lambda *_: (_ for _ in ()).throw(psycopg_pool.PoolTimeout()))
     answer = TestClient(online_app(), base_url="https://journal.example").post("/login", content="password=geheim-genug")
     assert answer.status_code == 503 and "Datenbank antwortet nicht" in answer.text
+    monkeypatch.delenv("JOURNAL_PASSWORD")
+    visitor = TestClient(online_app(), base_url="https://journal.example")
+    assert visitor.get("/").status_code == 503 and visitor.get("/api/state").json()["detail"].startswith("Die Datenbank")

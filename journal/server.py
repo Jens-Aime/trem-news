@@ -29,8 +29,8 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from journal import ai, stats
-from journal.login import COOKIE, MAX_AGE, MAX_FAILURES, Login
-from journal.store import MAX_IMAGE_BYTES, MISTAKES, MOODS, Conflict, JournalStore, LocalStore, PostgresStore
+from journal.login import COOKIE, MAX_AGE, MAX_FAILURES, MIN_LENGTH, Login
+from journal.store import MAX_IMAGE_BYTES, MISTAKES, MOODS, Conflict, JournalStore, LocalStore, PostgresStore, StoreDown
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = Path(__file__).with_name("web")
@@ -70,19 +70,52 @@ def _login_page(error: str = "", status: int = 200) -> HTMLResponse:
     )
 
 
-def create_app(store: JournalStore, password: str | None = None) -> FastAPI:
-    """With a password the journal is a public website behind a login, without one it only serves this computer."""
+def _first_password_page(error: str = "", status: int = 200) -> HTMLResponse:
+    field = '<input class="field" id="{0}" name="{0}" type="password" autocomplete="new-password" minlength="%d" required{1}>' % MIN_LENGTH
+    return _small_page(
+        '<h2>Leg dein Passwort fest</h2><p class="hint">Damit öffnest du das Journal auf jedem Gerät. Es hat mindestens 8 Zeichen.</p>'
+        f'<form method="post" action="/login"><label for="password">Neues Passwort</label>{field.format("password", " autofocus")}'
+        f'<label for="repeat">Noch einmal</label>{field.format("repeat", "")}'
+        f'<p class="err" role="alert">{html.escape(error)}</p><button class="btn main">Speichern und öffnen</button></form>',
+        status,
+    )
+
+
+_DOWN = "Die Datenbank antwortet nicht. Versuch es gleich noch einmal."
+
+
+def create_app(store: JournalStore, online: bool = False, password: str = "") -> FastAPI:
+    """Online the journal is a public website behind a login, otherwise it only serves this computer.
+
+    Without a fixed password the first visitor chooses it, and the store keeps it.
+    """
     app = FastAPI(title="Trading Journal", docs_url=None, redoc_url=None, openapi_url=None)
-    login = Login(password) if password else None
-    if login is None:
+    fixed = Login.from_password(password) if password else None
+    known: list[Login] = []
+
+    def current_login() -> Login | None:
+        if fixed or known:
+            return fixed or known[0]
+        secret = store.login_secret()
+        if secret is None:
+            return None
+        known[:] = [Login(secret)]
+        return known[0]
+
+    if not online:
         # Only this computer and the person's own Codespace may talk to the journal.
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "*.app.github.dev"])
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
-        if login and path != "/login" and not path.startswith("/web/") and not login.valid(request.cookies.get(COOKIE)):
-            return RedirectResponse("/login", 303) if path == "/" else JSONResponse({"detail": "Melde dich neu an."}, status_code=401)
+        if online and path != "/login" and not path.startswith("/web/"):
+            try:
+                login = await run_in_threadpool(current_login)
+            except StoreDown as exc:
+                return await store_down(request, exc)
+            if login is None or not login.valid(request.cookies.get(COOKIE)):
+                return RedirectResponse("/login", 303) if path == "/" else JSONResponse({"detail": "Melde dich neu an."}, status_code=401)
         # Other websites cannot send this header, so they cannot change the journal.
         if request.method not in ("GET", "HEAD") and path != "/login" and request.headers.get("x-journal") != "1":
             return JSONResponse({"detail": "missing X-Journal header"}, status_code=403)
@@ -99,21 +132,36 @@ def create_app(store: JournalStore, password: str | None = None) -> FastAPI:
 
     app.add_middleware(GZipMiddleware, minimum_size=2000, compresslevel=5)
 
-    if login:
+    @app.exception_handler(StoreDown)
+    async def store_down(request: Request, exc: StoreDown) -> Response:
+        logger.error("database unavailable: %s", exc)
+        if request.url.path in ("/", "/login"):
+            return _small_page(f'<p class="err" role="alert">{_DOWN}</p>', 503)
+        return JSONResponse({"detail": _DOWN}, status_code=503)
+
+    if online:
 
         @app.get("/login")
         def login_page() -> Response:
-            return _login_page()
+            return _login_page() if current_login() else _first_password_page()
 
         @app.post("/login")
         async def log_in(request: Request) -> Response:
-            body = await request.body()
-            entered = parse_qs(body[:2000].decode("utf-8", "replace")).get("password", [""])[0]
+            fields = parse_qs((await request.body())[:4000].decode("utf-8", "replace"))
+            entered, repeat = (fields.get(name, [""])[0] for name in ("password", "repeat"))
             # Vercel sets this header itself, so a visitor cannot fake it.
             ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "")
-            return await run_in_threadpool(check_password, entered, ip)
+            return await run_in_threadpool(check_password, entered, repeat, ip)
 
-        def check_password(entered: str, ip: str) -> Response:
+        def check_password(entered: str, repeat: str, ip: str) -> Response:
+            login = current_login()
+            if login is None:
+                if len(entered) < MIN_LENGTH:
+                    return _first_password_page("Das Passwort ist zu kurz.", 400)
+                if entered != repeat:
+                    return _first_password_page("Die beiden Passwörter sind verschieden.", 400)
+                store.set_login_secret(Login.new_secret(entered))
+                login = current_login()  # someone else may have been faster
             if store.failed_logins(ip) >= MAX_FAILURES:
                 return _login_page("Zu viele Versuche. Warte 15 Minuten.", 429)
             if not login.matches(entered):
@@ -143,7 +191,7 @@ def create_app(store: JournalStore, password: str | None = None) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
     def state() -> dict[str, Any]:
-        return {"entries": store.entries(), "ai": ai.available(), "moods": MOODS, "mistakes": MISTAKES, "login": login is not None}
+        return {"entries": store.entries(), "ai": ai.available(), "moods": MOODS, "mistakes": MISTAKES, "login": online}
 
     def entries_since(since: str) -> list[dict[str, Any]]:
         if not since:
@@ -269,28 +317,15 @@ def online_app() -> FastAPI:
     missing = []
     if not url:
         missing.append("Verbinde in Vercel unter „Storage“ eine Neon-Datenbank mit diesem Projekt.")
-    if len(password) < 8:
-        missing.append("Lege in Vercel unter „Settings“, „Environment Variables“ ein <b>JOURNAL_PASSWORD</b> mit mindestens 8 Zeichen an.")
+    if password and len(password) < MIN_LENGTH:
+        missing.append(f"<b>JOURNAL_PASSWORD</b> in den Vercel-Einstellungen braucht mindestens {MIN_LENGTH} Zeichen.")
     if missing:
         app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
         app.mount("/web", StaticFiles(directory=WEB), name="web")
         steps = "".join(f"<li>{step}</li>" for step in [*missing, "Starte danach unter „Deployments“ ein „Redeploy“."])
         app.get("/{path:path}")(lambda path: _small_page(f"<h2>Fast fertig</h2><ol>{steps}</ol>", 503))
         return app
-
-    app = create_app(PostgresStore(url), password)
-
-    import psycopg
-    import psycopg_pool
-
-    @app.exception_handler(psycopg.OperationalError)
-    @app.exception_handler(psycopg_pool.PoolTimeout)
-    async def database_down(request: Request, exc: Exception):
-        logger.error("database unavailable: %s", exc)
-        text = "Die Datenbank antwortet nicht. Versuch es gleich noch einmal."
-        return _login_page(text, 503) if request.url.path == "/login" else JSONResponse({"detail": text}, status_code=503)
-
-    return app
+    return create_app(PostgresStore(url), online=True, password=password)
 
 
 def main() -> None:
