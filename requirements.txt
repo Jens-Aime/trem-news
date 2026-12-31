@@ -1,0 +1,6 @@
+anthropic>=2.0
+fastapi>=0.111
+python-dotenv>=1.0
+uvicorn>=0.29
+tzdata
+psycopg[binary,pool]>=3.2

@@ -1,0 +1,56 @@
+name: Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Start Postgres for the online version
+        if: runner.os == 'Linux'
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'test'"
+          echo "TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:5432/postgres" >> "$GITHUB_ENV"
+      - run: python -m pytest -q
+      - name: Start the journal with a double click on start.bat, save, restart, read
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $url = 'http://127.0.0.1:8501'
+          function Start-Journal($run) {
+            Start-Process cmd -ArgumentList '/c', 'start.bat' -RedirectStandardOutput "out$run.txt" -RedirectStandardError "err$run.txt"
+            foreach ($i in 1..120) {
+              try { Invoke-RestMethod "$url/api/state" | Out-Null; return } catch { Start-Sleep 1 }
+            }
+            Get-Content "out$run.txt", "err$run.txt"
+            throw 'start.bat did not bring up the journal'
+          }
+          function Stop-Journal {
+            Get-NetTCPConnection -LocalPort 8501 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+            Start-Sleep 2
+          }
+          Start-Journal 1
+          $id = 'a' * 32
+          $body = [Text.Encoding]::UTF8.GetBytes('{"setup":"Rückläufer","status":"gewinn","r":2,"at":"2026-06-30T22:30:00Z"}')
+          Invoke-RestMethod "$url/api/entries/$id" -Method Put -Headers @{ 'X-Journal' = '1' } -ContentType 'application/json' -Body $body | Out-Null
+          Stop-Journal
+          Start-Journal 2
+          $entry = (Invoke-RestMethod "$url/api/state").entries[0]
+          if ($entry.setup -ne 'Rückläufer' -or $entry.r -ne 2) { throw 'entry lost after restart' }
+          $days = (Invoke-RestMethod "$url/api/report?tz=Europe/Berlin").days
+          if (-not $days.'2026-07-01') { throw 'time zone data missing' }
+          if ((Invoke-WebRequest "$url/").StatusCode -ne 200) { throw 'page missing' }
+          Stop-Journal
